@@ -322,6 +322,19 @@ function _ui_inkFilter(amp, freq, seed, wt, grain) {
     const id = ('ink_' + amp + '_' + freq + '_' + seed + '_' + wt + (grain ? '_g' : '')).replace(/\./g, 'p');
     if (_ui_flt.has(id)) return id;
     _ui_flt.add(id);
+    const s = _ui_inkPrims(amp, freq, seed, wt, grain);
+    const reg = grain ? ' x="-20%" y="-40%" width="140%" height="180%"' : ' x="-10%" y="-10%" width="120%" height="120%"';
+    const tmp = document.createElementNS(VD_SVGNS, 'svg');
+    tmp.innerHTML = '<filter xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="' + id + '"' + reg + ' color-interpolation-filters="sRGB">' + s + '</filter>';
+    const f = tmp.firstChild;
+    if (f) _ui_svgDefs().appendChild(f);
+    return id;
+}
+/// フィルターの中身（amp などは丸め済み・seed は +1 済みの値で呼ぶ）
+function _ui_inkPrims(amp, freq, seed, wt, grain, k) {
+    // k：画像を k 倍の細かさで作るとき、ゆれの幅・細かさも k 倍にそろえる（見た目は同じ）
+    k = k || 1;
+    if (k !== 1) { amp *= k; freq = Math.round(freq / k * 10000) / 10000; wt = Math.round(wt * k * 100) / 100; }
     // feTurbulence（fractalNoise 2 オクターブ）の値のばらつきは、シェーダーの値ノイズの半分ほど → scale は 3〜4×amp で同じくらいのゆれ（見比べて 3 に）
     const S = 3 * amp;
     let s = '';
@@ -329,14 +342,14 @@ function _ui_inkFilter(amp, freq, seed, wt, grain) {
     if (grain) {
         // かすれのツブは画像（feImage + feTile）ではなく細かいノイズで作る（Safari では画像のタイルで字が消えることがあるため）
         // ノイズの明るい所（2割ほど）を 0.7 の濃さで抜く＝PenGrain と同じくらいの量
-        s += '<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="1" seed="' + (seed + 7) + '" result="gn"/>'
+        s += '<feTurbulence type="fractalNoise" baseFrequency="' + (Math.round(0.9 / k * 10000) / 10000) + '" numOctaves="1" seed="' + (seed + 7) + '" result="gn"/>'
             + '<feColorMatrix in="gn" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  5.6 0 0 0 -3.2" result="ga"/>'
             + '<feComposite in="SourceGraphic" in2="ga" operator="out" result="src"/>';
         src = 'src';
     }
     s += '<feTurbulence type="fractalNoise" baseFrequency="' + freq + '" numOctaves="2" seed="' + seed + '" result="n"/>'
         + '<feDisplacementMap in="' + src + '" in2="n" scale="' + S + '" xChannelSelector="R" yChannelSelector="G" result="d"/>';
-    if (wt >= 0.2) {
+    if (wt >= 0.2 * k) {
         // 筆圧：smoothstep(0.3, 0.95, t) の所だけ太らせる（ノイズの値 0.5〜0.75 を 0〜1 に）
         s += '<feMorphology in="d" operator="dilate" radius="' + wt + '" result="m"/>'
             + '<feTurbulence type="fractalNoise" baseFrequency="' + (Math.round(freq * 1.1 * 1000) / 1000) + '" numOctaves="1" seed="' + (seed + 40) + '" result="t"/>'
@@ -344,12 +357,151 @@ function _ui_inkFilter(amp, freq, seed, wt, grain) {
             + '<feComposite in="m" in2="mk" operator="in" result="mm"/>'
             + '<feMerge><feMergeNode in="d"/><feMergeNode in="mm"/></feMerge>';
     }
-    const reg = grain ? ' x="-20%" y="-40%" width="140%" height="180%"' : ' x="-10%" y="-10%" width="120%" height="120%"';
-    const tmp = document.createElementNS(VD_SVGNS, 'svg');
-    tmp.innerHTML = '<filter xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="' + id + '"' + reg + ' color-interpolation-filters="sRGB">' + s + '</filter>';
-    const f = tmp.firstChild;
-    if (f) _ui_svgDefs().appendChild(f);
-    return id;
+    return s;
+}
+
+// ===== 手描きのゆれ（HandInk.metal をそのまま JS に写したもの）=====
+// SVG フィルターを画面の部品に直接かけると、iPhone の Safari では描き直しのたびに計算し直して非常に重い。
+// そこで、ゆらす中身をキャンバスに画面の細かさで描き、アプリのシェーダーと同じ計算で 1 回だけゆがめて、画像として表示する。
+function _ui_esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+/// 画面の細かさ（CSS の 1px が何ドットか。body の縮小も含める）
+function _ui_imgScale() {
+    const d = (window.devicePixelRatio || 1) * (typeof UIS === 'number' ? UIS : 1);
+    return Math.max(1, Math.min(3, d));
+}
+// HandInk.metal の hs / vn
+function _ui_hs(x, y) { const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); }
+function _ui_vn(x, y) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    let fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = _ui_hs(ix, iy), b = _ui_hs(ix + 1, iy), c = _ui_hs(ix, iy + 1), d = _ui_hs(ix + 1, iy + 1);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+}
+/// キャンバス cv（K 倍の細かさ・中身の原点は pad の位置）に handInk をかける
+/// amp：ゆれの幅、freq：ゆれの細かさ、seed：違い、wt：筆圧で太らせる最大幅（すべてポイント単位）
+function _ui_handInk(cv, K, pad, amp, freq, seed, wt) {
+    const W = cv.width, H = cv.height;
+    const ctx = cv.getContext('2d');
+    const src = ctx.getImageData(0, 0, W, H), sp = src.data;
+    // 色は「掛け済み（premultiplied）」で扱う（シェーダーの layer.sample と同じ）
+    const n = W * H, P = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+        const a = sp[i * 4 + 3];
+        if (!a) continue;
+        const f = a / 255;
+        P[i * 4] = sp[i * 4] * f; P[i * 4 + 1] = sp[i * 4 + 1] * f; P[i * 4 + 2] = sp[i * 4 + 2] * f; P[i * 4 + 3] = a;
+    }
+    // ノイズはゆっくり変わるので、1 ポイントおきに計算して間を補う
+    const gw = Math.ceil(W / K) + 2, gh = Math.ceil(H / K) + 2;
+    const DX = new Float32Array(gw * gh), DY = new Float32Array(gw * gh), R = new Float32Array(gw * gh);
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+        const px = gx - pad, py = gy - pad;
+        const qx = px * freq + seed, qy = py * freq + seed;
+        const dx = (_ui_vn(qx, qy) - 0.5) + 0.45 * (_ui_vn(qx * 2.3 + 3.1, qy * 2.3 + 3.1) - 0.5);
+        const dy = (_ui_vn(qx + 19.3, qy + 7.1) - 0.5) + 0.45 * (_ui_vn(qx * 2.3 + 8.7, qy * 2.3 + 8.7) - 0.5);
+        const t = _ui_vn(px * freq * 1.1 + seed + 40, py * freq * 1.1 + seed + 40);
+        const s = Math.max(0, Math.min(1, (t - 0.3) / 0.65));
+        const j = gy * gw + gx;
+        DX[j] = dx * 2 * amp; DY[j] = dy * 2 * amp; R[j] = wt * s * s * (3 - 2 * s);
+    }
+    const out = ctx.createImageData(W, H), op = out.data;
+    const c = [0, 0, 0, 0], m = [0, 0, 0, 0];
+    // 点 (x, y)（キャンバスのドット）の色を補って読む
+    const samp = (x, y, o) => {
+        x -= 0.5; y -= 0.5;
+        const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+        o[0] = o[1] = o[2] = o[3] = 0;
+        for (let k = 0; k < 4; k++) {
+            const xx = x0 + (k & 1), yy = y0 + (k >> 1);
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            const w = ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy);
+            if (w <= 0) continue;
+            const i = (yy * W + xx) * 4;
+            o[0] += P[i] * w; o[1] += P[i + 1] * w; o[2] += P[i + 2] * w; o[3] += P[i + 3] * w;
+        }
+    };
+    const OFF = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, -0.7]];
+    for (let y = 0; y < H; y++) {
+        const gyf = (y + 0.5) / K, gy0 = Math.min(gh - 2, Math.floor(gyf)), fy = gyf - gy0;
+        for (let x = 0; x < W; x++) {
+            const gxf = (x + 0.5) / K, gx0 = Math.min(gw - 2, Math.floor(gxf)), fx = gxf - gx0;
+            const j = gy0 * gw + gx0;
+            const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+            const dx = DX[j] * w00 + DX[j + 1] * w10 + DX[j + gw] * w01 + DX[j + gw + 1] * w11;
+            const dy = DY[j] * w00 + DY[j + 1] * w10 + DY[j + gw] * w01 + DY[j + gw + 1] * w11;
+            const r = R[j] * w00 + R[j + 1] * w10 + R[j + gw] * w01 + R[j + gw + 1] * w11;
+            const sx = x + 0.5 + dx * K, sy = y + 0.5 + dy * K;
+            samp(sx, sy, c);
+            if (r > 0.05) {
+                const rk = r * K;
+                for (const q of OFF) {
+                    samp(sx + q[0] * rk, sy + q[1] * rk, m);
+                    if (m[0] > c[0]) c[0] = m[0]; if (m[1] > c[1]) c[1] = m[1]; if (m[2] > c[2]) c[2] = m[2]; if (m[3] > c[3]) c[3] = m[3];
+                }
+            }
+            const a = c[3];
+            if (a < 0.5) continue;
+            const i = (y * W + x) * 4, f = 1 / (a / 255);
+            op[i] = c[0] * f; op[i + 1] = c[1] * f; op[i + 2] = c[2] * f; op[i + 3] = a;
+        }
+    }
+    ctx.putImageData(out, 0, 0);
+}
+/// 鉛筆のかすれのツブ（PenGrain と同じ乱数・同じ並び。64 ドットで 32 ポイント四方）
+let _ui_grainCv = null;
+function _ui_grain() {
+    if (_ui_grainCv) return _ui_grainCv;
+    const n = 64, rng = new SRng(77031);
+    const cv = document.createElement('canvas');
+    cv.width = n; cv.height = n;
+    const ctx = cv.getContext('2d'), im = ctx.createImageData(n, n), px = im.data;
+    for (let i = 0; i < n * n; i++) { const r = rng.next(); px[i * 4 + 3] = r < 0.10 ? 150 : r < 0.22 ? 70 : 0; }
+    ctx.putImageData(im, 0, 0);
+    _ui_grainCv = cv;
+    return cv;
+}
+/// CSS の text-shadow（計算済みの値）を [{c, x, y, b}] に
+function _ui_shadows(ts) {
+    if (!ts || ts === 'none') return [];
+    const out = [];
+    let depth = 0, cur = '';
+    for (const ch of ts) {
+        if (ch === '(') depth++;
+        if (ch === ')') depth--;
+        if (ch === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur);
+    return out.map(p => {
+        const cm = /(rgba?\([^)]*\)|#[0-9a-f]{3,8})/i.exec(p);
+        const nums = p.replace(cm ? cm[0] : '', '').match(/-?[\d.]+(?=px|\b)/g) || [];
+        return { c: cm ? cm[0] : '#1b1b1b', x: parseFloat(nums[0]) || 0, y: parseFloat(nums[1]) || 0, b: parseFloat(nums[2]) || 0 };
+    });
+}
+/// 仕上がったキャンバスを画像の URL にする（同じ中身は作り直さない）
+const _ui_bkURL = new Map();
+function _ui_toURL(key, cv, f) {
+    cv.toBlob(b => {
+        if (!b) return;
+        const u = URL.createObjectURL(b);
+        if (_ui_bkURL.size > 3000) _ui_bkURL.clear();
+        _ui_bkURL.set(key, u);
+        f(u);
+    }, 'image/png');
+}
+/// 重い作業は少しずつ（1 フレームに使う時間を決めて、残りは次に回す）
+const _ui_jobs = [];
+let _ui_jobOn = false;
+function _ui_job(f) {
+    _ui_jobs.push(f);
+    if (_ui_jobOn) return;
+    _ui_jobOn = true;
+    const run = () => {
+        const t0 = performance.now();
+        while (_ui_jobs.length && performance.now() - t0 < 8) { try { _ui_jobs.shift()(); } catch (e) { } }
+        if (_ui_jobs.length) setTimeout(run, 0); else _ui_jobOn = false;
+    };
+    setTimeout(run, 0);
 }
 
 /// まっすぐな線や図形を、文字と同じゆれ方で手描きの線にする（HandInk.metal）
@@ -378,11 +530,12 @@ function penInk(v, amp = 0.8, wave = 7.5, wt = 0.35) {
         if (v.type === 'div' && inner.width == null && inner.alignSelf == null) inner.alignSelf = 'stretch';
         child = Object.assign({}, v, { props: Object.assign({}, v.props, { style: inner }) });
     }
-    const on = PENON;
+    // 中身が毎フレーム変わりうる部品（ゲージなど）なので、ここでは SVG フィルターをかけない
+    // （iPhone の Safari では描き直しのたびにフィルターを計算し直して非常に重くなるため。文字とアイコンは画像にしてゆらしている）
     return h('div', {
         style: Object.assign({
             display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', boxSizing: 'content-box', minWidth: 0,
-            padding: m, margin: -m, filter: on ? 'url(#' + _ui_inkFilter(amp, 1 / wave, 13, amp * wt, false) + ')' : 'none',
+            padding: m, margin: -m,
         }, outer),
     }, child);
 }
@@ -414,7 +567,7 @@ function HandText(s, style, o) {
     const amp = Math.min(1.6, lhh * 0.034), wt = Math.min(0.55, lhh * 0.012);
     const fq = 1 / Math.max(6, lhh * 0.32);
     const seed = penHash(Math.trunc(Array.from(s).length * fs * 0.9 * 3 + lhh * 5) >>> 0) * 50;
-    const fid = _ui_inkFilter(amp, fq, seed, wt, true);
+    const ink = { amp, fq, seed, wt };
     // 字の並び（折り返してよい所で区切る）
     const kids = [];
     let cur = null, curLatin = false, glue = false;
@@ -439,23 +592,29 @@ function HandText(s, style, o) {
     let ref = _ui_htFns.get(sig);
     if (!ref) {
         if (_ui_htFns.size > 3000) _ui_htFns.clear();
-        ref = el => { if (el) vdEffects.push(() => { if (el.isConnected) _ui_htApply(el, fs, col); }); };
+        ref = el => { if (el) vdEffects.push(() => { if (el.isConnected) _ui_htApply(el, fs, col, ink); }); };
         _ui_htFns.set(sig, ref);
     }
     return h('span', { key: o.key, class: 'tx ht', style: style },
-        h('span', { class: 'hti', ref: ref, style: { filter: 'url(#' + fid + ')' } }, ...kids));
+        h('span', { class: 'hti', ref: ref }, ...kids));
 }
 /// 並んだ字の位置から、1文字ずつの変形・濃さ・なぞり跡を決める（HandTextRenderer.draw と同じ計算）
-function _ui_htApply(el, fs, col) {
+function _ui_htApply(el, fs, col, ink) {
     const cs = el.getElementsByClassName('hc'), n = cs.length;
+    // 前に作った画像は外して、字を見える状態に戻す（中身が変わったときのため）
+    el.__bk = (el.__bk || 0) + 1;
+    el.style.removeProperty('--bk');
+    for (let i = 0; i < n; i++) cs[i].style.visibility = '';
     if (!n) return;
-    const L = new Array(n), T = new Array(n), W = new Array(n);
+    const L = new Array(n), T = new Array(n), W = new Array(n), Hc = new Array(n);
     let ox = Infinity;
-    for (let i = 0; i < n; i++) { const c = cs[i]; L[i] = c.offsetLeft; T[i] = c.offsetTop; W[i] = c.offsetWidth; if (L[i] < ox) ox = L[i]; }
+    for (let i = 0; i < n; i++) { const c = cs[i]; L[i] = c.offsetLeft; T[i] = c.offsetTop; W[i] = c.offsetWidth; Hc[i] = c.offsetHeight; if (L[i] < ox) ox = L[i]; }
     const oy = T[0], hh = fs * TX_NAT;
+    const ecs = getComputedStyle(el);
     let base = '';
-    if (hh >= 22) { const ts = getComputedStyle(el).textShadow; if (ts && ts !== 'none') base = ts; }
+    { const ts = ecs.textShadow; if (ts && ts !== 'none') base = ts; }
     const hexCol = typeof col === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(col);
+    const bake = [];   // 1文字ずつの [x, y, w, h, 字, dy, rot, op, 影]
     let i = 0, li = 0, a = 0;
     while (a < n) {
         // 行ごとに波の位置と、少し斜めに書いてしまう具合を変える
@@ -479,21 +638,114 @@ function _ui_htApply(el, fs, col) {
             st.transform = 'translateY(' + dy.toFixed(2) + 'px) rotate(' + rot.toFixed(2) + 'deg) skewX(' + _UI_SKEW.toFixed(3) + 'deg)';
             if (hexCol) st.color = withA(col, op); else st.opacity = op.toFixed(3);
             // なぞった跡：中くらい以上の字だけ（小さい字はにじむので付けない）
+            const shb = [];   // 画像用：[dx, dy, 濃さ]
             if (hh >= 22) {
                 const sh = [];
                 // 大きい字は少し太くする（丸ゴシックは細いため）
                 if (hh > 30) {
                     const o = Math.min(1.4, hh * 0.014);
                     sh.push(o.toFixed(2) + 'px 0 0 ' + _ui_colA(col, hexCol ? op : 1), (o * 0.5).toFixed(2) + 'px ' + (o * 0.6).toFixed(2) + 'px 0 ' + _ui_colA(col, hexCol ? op : 1));
+                    shb.push([o, 0, 1], [o * 0.5, o * 0.6, 1]);
                 }
-                sh.push('0.6px -0.35px 0 ' + _ui_colA(col, (hexCol ? op : 1) * (hh >= 30 ? 0.4 : 0.25)));
+                const ta = hh >= 30 ? 0.4 : 0.25;
+                sh.push('0.6px -0.35px 0 ' + _ui_colA(col, (hexCol ? op : 1) * ta));
+                shb.push([0.6, -0.35, ta]);
                 if (base) sh.push(base);
                 st.textShadow = sh.join(', ');
             }
+            bake.push([L[j], T[j], W[j], Hc[j], cs[j].textContent, dy, rot, op, shb]);
         }
         a = b;
     }
+    if (ink) _ui_htBake(el, ecs, fs, col, ink, bake, base);
 }
+/// 並べた字を 1 枚の SVG 画像（同じゆれのフィルター入り）にして、字の代わりに表示する
+function _ui_htBake(el, ecs, fs, col, ink, bake, base) {
+    const w = el.offsetWidth, hgt = el.offsetHeight;
+    if (!(w > 0 && hgt > 0)) return;
+    const fam = ecs.fontFamily, wgt = ecs.fontWeight;
+    const color = col || ecs.color;
+    const K = _ui_imgScale();
+    const bs = _ui_shadows(base);
+    let ext = 0;
+    for (const q of bs) ext = Math.max(ext, Math.abs(q.x) + q.b * 1.5, Math.abs(q.y) + q.b * 1.5);
+    const pad = Math.ceil((ink.amp + ink.wt) * 2 + 3 + fs * 0.2 + ext);
+    const key = [K, w, hgt, fam, wgt, fs, color, base, ink.amp, ink.fq, ink.seed, ink.wt, JSON.stringify(bake)].join('|');
+    const tok = el.__bk;
+    const show = (url) => {
+        if (el.__bk !== tok || !el.isConnected) return;
+        el.style.setProperty('--bkp', (-pad) + 'px');
+        el.style.setProperty('--bkw', (w + pad * 2) + 'px');
+        el.style.setProperty('--bkh', (hgt + pad * 2) + 'px');
+        el.style.setProperty('--bk', 'url("' + url + '")');
+        const cs = el.getElementsByClassName('hc');
+        for (let i = 0; i < cs.length; i++) cs[i].style.visibility = 'hidden';
+    };
+    const have = _ui_bkURL.get(key);
+    if (have) { show(have); return; }
+    _ui_job(() => {
+        if (el.__bk !== tok || !el.isConnected) return;
+        const W = Math.ceil((w + pad * 2) * K), H = Math.ceil((hgt + pad * 2) * K);
+        const cv = document.createElement('canvas');
+        cv.width = W; cv.height = H;
+        const ctx = cv.getContext('2d');
+        // 字の上端から基準線までの長さ（ボックスの中で字は上下中央）
+        ctx.font = wgt + ' ' + fs + 'px ' + fam;
+        const mt = ctx.measureText('角Ag');
+        const asc = mt.fontBoundingBoxAscent != null ? mt.fontBoundingBoxAscent : fs * 0.88;
+        const des = mt.fontBoundingBoxDescent != null ? mt.fontBoundingBoxDescent : fs * 0.12;
+        ctx.fillStyle = color;
+        ctx.textBaseline = 'alphabetic';
+        // HandTextRenderer と同じ順に描く：字 → なぞった跡 → 太らせる分
+        for (const c of bake) {
+            const [x, y, cw, ch, tx, dy, rot, op, shb] = c;
+            const ox = x + cw / 2, oy = y + ch / 2;
+            const by = y + (ch - (asc + des)) / 2 + asc;
+            ctx.setTransform(K, 0, 0, K, pad * K, pad * K);
+            ctx.translate(ox, oy + dy);
+            ctx.rotate(rot * Math.PI / 180);
+            ctx.transform(1, 0, -0.07, 1, 0, 0);
+            ctx.translate(-ox, -oy);
+            ctx.globalAlpha = op;
+            ctx.fillText(tx, x, by);
+            for (const q of shb) {
+                ctx.globalAlpha = op * q[2];
+                ctx.fillText(tx, x + q[0], by + q[1]);
+            }
+        }
+        // 鉛筆のかすれ：書いた字から細かいツブを抜く
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 0.7;
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.imageSmoothingEnabled = true;   // アプリの tiledImage と同じく、ツブはなめらかに広げて描く
+        const pat = ctx.createPattern(_ui_grain(), 'repeat');
+        if (pat && pat.setTransform) pat.setTransform(new DOMMatrix().translate(pad * K, pad * K).scale(K));   // アプリの画面と見比べて、ツブ 1 個 ＝ 1 ポイント
+        ctx.fillStyle = pat;
+        ctx.fillRect(0, 0, W, H);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        // 線そのものをゆらす（HandInk.metal）
+        _ui_handInk(cv, K, pad, ink.amp, ink.fq, ink.seed, ink.wt);
+        let fin = cv;
+        if (bs.length) {
+            // 親から受け継いだ影（glow など）は、ゆらした字の外に付ける（アプリの .shadow と同じ順）
+            fin = document.createElement('canvas');
+            fin.width = W; fin.height = H;
+            const f2 = fin.getContext('2d');
+            const FAR = W + H + 100;
+            for (let i = bs.length - 1; i >= 0; i--) {
+                const q = bs[i];
+                f2.shadowColor = q.c; f2.shadowBlur = q.b * K; f2.shadowOffsetX = q.x * K + FAR; f2.shadowOffsetY = q.y * K;
+                f2.drawImage(cv, -FAR, 0);
+            }
+            f2.shadowColor = 'transparent'; f2.shadowBlur = 0; f2.shadowOffsetX = 0; f2.shadowOffsetY = 0;
+            f2.drawImage(cv, 0, 0);
+        }
+        _ui_toURL(key, fin, show);
+    });
+}
+let _ui_bctx = null;
+function _ui_measureCtx() { if (!_ui_bctx) _ui_bctx = document.createElement("canvas").getContext("2d"); return _ui_bctx; }
 
 // ===== 紙 =====
 /// 画面全体に重ねる紙の質感（掛け算で重ねるので、下の絵の色はほぼそのまま）

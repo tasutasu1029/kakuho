@@ -264,5 +264,30 @@ function IconView(props) {
         'stroke-width': 1.7, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
         style: { display: 'block', width: size, height: size, flexShrink: 0, overflow: 'hidden' },
     }, ...kids);
-    return typeof penInk === 'function' ? penInk(v, Math.min(1.0, size * 0.018)) : v;
+    if (!(typeof PENON !== 'undefined' && PENON) || typeof _ui_handInk !== 'function') return v;
+    // 手描きのゆれ（penInk と同じ値）を入れた画像にする（ゆれは最初の 1 回だけ計算するので軽い）
+    const amp = Math.min(1.0, size * 0.018), m = amp * 2 + 2;
+    const url = _ic_url(k, color, size, amp, m);
+    return h('img', {
+        src: url, width: size + m * 2, height: size + m * 2, alt: '', draggable: 'false',
+        style: { display: 'block', width: size + m * 2, height: size + m * 2, margin: -m, flexShrink: 0, pointerEvents: 'none' },
+    });
+}
+const _ic_urls = new Map();
+function _ic_url(k, color, size, amp, m) {
+    const K = _ui_imgScale();
+    const key = k + '|' + color + '|' + size + '|' + K;
+    let u = _ic_urls.get(key);
+    if (u) return u;
+    const cv = document.createElement('canvas');
+    cv.width = Math.ceil((size + m * 2) * K); cv.height = Math.ceil((size + m * 2) * K);
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(K, 0, 0, K, m * K, m * K);
+    ctx.beginPath(); ctx.rect(0, 0, size, size); ctx.clip();   // 元の SVG は overflow: hidden
+    drawIcon(ctx, k, color, size);
+    _ui_handInk(cv, K, m, amp, 1 / 7.5, 13, amp * 0.35);
+    u = cv.toDataURL('image/png');
+    if (_ic_urls.size > 400) _ic_urls.clear();
+    _ic_urls.set(key, u);
+    return u;
 }

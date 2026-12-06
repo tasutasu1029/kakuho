@@ -78,3 +78,6 @@ button::-moz-focus-inner { border: 0; }
 @keyframes kfChapOut { from { opacity: 1; } to { opacity: 0; } }
 /* 縦向きの案内の端末アイコン */
 @keyframes kfRot { 0%, 25% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+/* 手書き文字は、ゆれを入れた画像（--bk）を字の代わりに表示する（js/ui.js の _ui_htBake） */
+.ht > .hti { position: relative; }
+.ht > .hti::after { content: ''; position: absolute; pointer-events: none; left: var(--bkp, 0); top: var(--bkp, 0); width: var(--bkw, 0); height: var(--bkh, 0); background: var(--bk, none) no-repeat 0 0 / 100% 100%; }
