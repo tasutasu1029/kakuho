@@ -483,10 +483,18 @@ const _ui_bkURL = new Map();
 function _ui_toURL(key, cv, f) {
     cv.toBlob(b => {
         if (!b) return;
+        // iPhone の Safari はキャンバスに使えるメモリの合計に上限があり、超えるとゲーム画面のキャンバスまで
+        // 真っ白（背景色だけ）になる。使い終わったキャンバスはすぐ 0×0 にして、メモリを返す
+        cv.width = 0; cv.height = 0;
         const u = URL.createObjectURL(b);
-        if (_ui_bkURL.size > 3000) _ui_bkURL.clear();
+        // 覚えておく数は古い順に減らす（URL 自体は表示中の字が使っているかもしれないので消さない）
+        if (_ui_bkURL.size > 600) { let n = 100; for (const k of _ui_bkURL.keys()) { _ui_bkURL.delete(k); if (--n <= 0) break; } }
         _ui_bkURL.set(key, u);
-        f(u);
+        // 画像を読み込み終えてから差し替える（読み込み中に字が消えて見えないように）
+        const im = new Image();
+        im.src = u;
+        const go = () => f(u);
+        if (im.decode) im.decode().then(go, go); else im.onload = im.onerror = go;
     }, 'image/png');
 }
 /// 重い作業は少しずつ（1 フレームに使う時間を決めて、残りは次に回す）
@@ -657,7 +665,30 @@ function _ui_htApply(el, fs, col, ink) {
         }
         a = b;
     }
-    if (ink) _ui_htBake(el, ecs, fs, col, ink, bake, base);
+    if (!ink) return;
+    clearTimeout(el.__lt);
+    if (!_ui_htLive(el)) { _ui_htBake(el, ecs, fs, col, ink, bake, base); return; }
+    // 変わり終わった字（プロローグの文字送りなど）は、落ち着いてから画像にする。プレイ中の表示は変わり続けるのでしない
+    const tok = el.__bk;
+    el.__lt = setTimeout(() => {
+        if (!el.isConnected || el.__bk !== tok || (typeof g !== 'undefined' && g.S === 'play')) return;
+        el.__liveTo = 0; el.__chg = [];
+        _ui_htBake(el, ecs, fs, col, ink, bake, base);
+    }, 1500);
+}
+/// しょっちゅう中身が変わる字（スコア・時間・残り数など）は画像にしない
+/// （変わるたびに画像を作ると重く、iPhone ではメモリが足りなくなって画面が白くなる）
+function _ui_htLive(el) {
+    const t = performance.now(), tx = el.textContent;
+    if (el.__ltx === tx) return t < (el.__liveTo || 0);
+    const first = el.__ltx === undefined;
+    el.__ltx = tx;
+    if (first) return false;
+    const hs = (el.__chg || []).filter(v => t - v < 6000);
+    hs.push(t);
+    el.__chg = hs;
+    if (hs.length >= 2) el.__liveTo = t + 15000;
+    return t < (el.__liveTo || 0);
 }
 /// 並べた字を 1 枚の SVG 画像（同じゆれのフィルター入り）にして、字の代わりに表示する
 function _ui_htBake(el, ecs, fs, col, ink, bake, base) {
@@ -741,7 +772,8 @@ function _ui_htBake(el, ecs, fs, col, ink, bake, base) {
             f2.shadowColor = 'transparent'; f2.shadowBlur = 0; f2.shadowOffsetX = 0; f2.shadowOffsetY = 0;
             f2.drawImage(cv, 0, 0);
         }
-        _ui_toURL(key, fin, show);
+        if (fin !== cv) { const c0 = cv; _ui_toURL(key, fin, show); c0.width = 0; c0.height = 0; }
+        else _ui_toURL(key, fin, show);
     });
 }
 let _ui_bctx = null;

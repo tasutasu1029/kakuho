@@ -287,6 +287,7 @@ function _ic_url(k, color, size, amp, m) {
     drawIcon(ctx, k, color, size);
     _ui_handInk(cv, K, m, amp, 1 / 7.5, 13, amp * 0.35);
     u = cv.toDataURL('image/png');
+    cv.width = 0; cv.height = 0;   // iPhone の Safari のキャンバス用メモリをすぐ返す
     if (_ic_urls.size > 400) _ic_urls.clear();
     _ic_urls.set(key, u);
     return u;
