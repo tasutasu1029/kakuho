@@ -611,12 +611,21 @@ function _ui_htApply(el, fs, col, ink) {
     const cs = el.getElementsByClassName('hc'), n = cs.length;
     // 前に作った画像は外して、字を見える状態に戻す（中身が変わったときのため）
     el.__bk = (el.__bk || 0) + 1;
-    el.style.removeProperty('--bk');
-    for (let i = 0; i < n; i++) cs[i].style.visibility = '';
+    _ui_bkOff(el);
+    // 画面の更新で span は使い回される（前は1文字だった span が、今は「折り返さない字のまとまり」の入れ物になることがある）。
+    // 前に付けた見た目が残ると中の字が見えなくなるので、中の span はすべて戻す
+    const sps = el.getElementsByTagName('span');
+    for (let i = 0; i < sps.length; i++) {
+        const st = sps[i].style;
+        st.visibility = ''; st.textShadow = '';
+        if (!sps[i].classList.contains('hc')) { st.color = ''; st.transform = ''; st.opacity = ''; }
+    }
     if (!n) return;
     const L = new Array(n), T = new Array(n), W = new Array(n), Hc = new Array(n);
     let ox = Infinity;
-    for (let i = 0; i < n; i++) { const c = cs[i]; L[i] = c.offsetLeft; T[i] = c.offsetTop; W[i] = c.offsetWidth; Hc[i] = c.offsetHeight; if (L[i] < ox) ox = L[i]; }
+    // 字の位置はこの箱（.hti）の左上から測る（.hti は位置指定をしないので、同じ offsetParent からの差をとる）
+    const bx = el.offsetLeft + el.clientLeft, by = el.offsetTop + el.clientTop;
+    for (let i = 0; i < n; i++) { const c = cs[i]; L[i] = c.offsetLeft - bx; T[i] = c.offsetTop - by; W[i] = c.offsetWidth; Hc[i] = c.offsetHeight; if (L[i] < ox) ox = L[i]; }
     const oy = T[0], hh = fs * TX_NAT;
     const ecs = getComputedStyle(el);
     let base = '';
@@ -643,8 +652,8 @@ function _ui_htApply(el, fs, col, ink) {
             const rot = penHash(k) * 4.5;   // ±2.25度
             const op = 0.84 + (penHash((k + 31) >>> 0) + 0.5) * 0.16;   // 筆圧のムラ
             const st = cs[j].style;
-            st.transform = 'translateY(' + dy.toFixed(2) + 'px) rotate(' + rot.toFixed(2) + 'deg) skewX(' + _UI_SKEW.toFixed(3) + 'deg)';
-            if (hexCol) st.color = withA(col, op); else st.opacity = op.toFixed(3);
+            // 傾き・ずれは画像の中だけで付ける（字に transform や opacity を付けると層が増えて iPhone で白く抜けるため）
+            if (hexCol) st.color = withA(col, op);
             // なぞった跡：中くらい以上の字だけ（小さい字はにじむので付けない）
             const shb = [];   // 画像用：[dx, dy, 濃さ]
             if (hh >= 22) {
@@ -676,6 +685,13 @@ function _ui_htApply(el, fs, col, ink) {
         _ui_htBake(el, ecs, fs, col, ink, bake, base);
     }, 1500);
 }
+/// 字の画像を外す
+function _ui_bkOff(el) {
+    const st = el.style;
+    if (!st.borderImageSource) return;
+    st.borderImageSource = ''; st.borderImageSlice = ''; st.borderImageWidth = ''; st.borderImageOutset = ''; st.borderImageRepeat = '';
+    st.borderStyle = ''; st.borderWidth = '';
+}
 /// しょっちゅう中身が変わる字（スコア・時間・残り数など）は画像にしない
 /// （変わるたびに画像を作ると重く、iPhone ではメモリが足りなくなって画面が白くなる）
 function _ui_htLive(el) {
@@ -705,10 +721,12 @@ function _ui_htBake(el, ecs, fs, col, ink, bake, base) {
     const tok = el.__bk;
     const show = (url) => {
         if (el.__bk !== tok || !el.isConnected) return;
-        el.style.setProperty('--bkp', (-pad) + 'px');
-        el.style.setProperty('--bkw', (w + pad * 2) + 'px');
-        el.style.setProperty('--bkh', (hgt + pad * 2) + 'px');
-        el.style.setProperty('--bk', 'url("' + url + '")');
+        // 画像は border-image で、箱の外へ pad だけはみ出して描く（層を作らない・並びも変えない）
+        const st = el.style;
+        st.borderStyle = 'solid'; st.borderWidth = '0';
+        st.borderImageSource = 'url("' + url + '")';
+        st.borderImageSlice = '0 fill'; st.borderImageWidth = '0';
+        st.borderImageOutset = pad + 'px'; st.borderImageRepeat = 'stretch';
         const cs = el.getElementsByClassName('hc');
         for (let i = 0; i < cs.length; i++) cs[i].style.visibility = 'hidden';
     };

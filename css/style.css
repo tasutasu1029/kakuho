@@ -30,8 +30,8 @@ body { position: fixed; left: 0; top: 0; right: 0; bottom: 0; }
 /* 文字（SwiftUI の Text） */
 .tx { font-kerning: normal; }
 /* 手書き風の文字：1文字ずつ動かすので inline-block。折り返しはブラウザに任せる */
-/* isolation：Safari では、アニメーション中の箱の中にフィルター付きの字があると描かれないことがあるため */
-.ht { isolation: isolate; }
+/* 注意：手書き風の字には isolation・position・transform を付けない。1つ1つが別の「層」になり、
+   ゲーム画面のキャンバスの上で層が何百枚にもなって、iPhone の Safari ではメモリが足りず所々が白く抜ける */
 .ht > .hti { display: inline-block; max-width: 100%; }
 .ht .hc { display: inline-block; white-space: pre; transform-origin: 50% 50%; }
 .ht .hw { white-space: nowrap; }
@@ -78,6 +78,4 @@ button::-moz-focus-inner { border: 0; }
 @keyframes kfChapOut { from { opacity: 1; } to { opacity: 0; } }
 /* 縦向きの案内の端末アイコン */
 @keyframes kfRot { 0%, 25% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
-/* 手書き文字は、ゆれを入れた画像（--bk）を字の代わりに表示する（js/ui.js の _ui_htBake） */
-.ht > .hti { position: relative; }
-.ht > .hti::after { content: ''; position: absolute; pointer-events: none; left: var(--bkp, 0); top: var(--bkp, 0); width: var(--bkw, 0); height: var(--bkh, 0); background: var(--bk, none) no-repeat 0 0 / 100% 100%; }
+/* 手書き文字は、ゆれを入れた画像を border-image で字の代わりに表示する（js/ui.js の _ui_htBake） */
